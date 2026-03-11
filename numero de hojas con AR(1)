@@ -1,0 +1,211 @@
+#=======================================================
+# NUMERO DE HOJAS MODELO MIXTO AR(1) + LETRAS
+#=======================================================
+
+library(readxl)
+library(dplyr)
+library(nlme)
+library(emmeans)
+library(multcomp)
+library(multcompView)
+library(ggplot2)
+
+options(contrasts = c("contr.sum", "contr.poly"))
+
+# ==============================
+# 1 CARGAR DATOS
+# ==============================
+
+Datoshojas <- read_excel(
+  "C:/Users/sthep/OneDrive - Ministerio de Agricultura y Ganaderia/Desktop/Datos_lechuga_tesis.xlsx",
+  sheet = "lechuga_compilado"
+)
+
+# ==============================
+# 2 PREPARAR DATOS
+# ==============================
+
+Datoshojas <- Datoshojas %>%
+  mutate(
+    Numero_hojas = as.numeric(Numero_hojas),
+    Ciclo = factor(Ciclo),
+    Bloque = factor(Bloque),
+    Parcela = factor(Sistema),
+    Subparcela = factor(Hibrido),
+    Planta = factor(Planta),
+    Tiempo = factor(Tiempo)
+  )
+
+# ==============================
+# 3 PROMEDIAR PLANTAS
+# ==============================
+
+Datos_prom <- Datoshojas %>%
+  group_by(Ciclo,Bloque,Parcela,Subparcela,Tiempo) %>%
+  summarise(
+    Numero_hojas = mean(Numero_hojas, na.rm=TRUE),
+    .groups="drop"
+  )
+
+Datos_prom$Tiempo_num <- as.numeric(Datos_prom$Tiempo)
+
+# ==============================
+# 4 MODELO SIN AR
+# ==============================
+
+modelo_sinAR <- lme(
+  Numero_hojas ~ Ciclo*Parcela*Subparcela*Tiempo,
+  random = ~1 | Bloque/Parcela/Subparcela,
+  data = Datos_prom,
+  method="REML"
+)
+
+# ==============================
+# 5 MODELO CON AR(1)
+# ==============================
+
+modelo_AR1 <- lme(
+  Numero_hojas ~ Ciclo*Parcela*Subparcela*Tiempo,
+  random = ~1 | Bloque/Parcela/Subparcela/Ciclo,
+  correlation = corAR1(form = ~Tiempo_num | Bloque/Parcela/Subparcela/Ciclo),
+  data = Datos_prom,
+  method="REML"
+)
+
+anova(modelo_sinAR,modelo_AR1)
+
+# ==============================
+# 6 MEDIAS AJUSTADAS
+# ==============================
+
+emm <- emmeans(
+  modelo_AR1,
+  ~ Ciclo*Parcela*Subparcela*Tiempo
+)
+
+tabla_emm <- as.data.frame(emm)
+
+# ==============================
+# 7 LETRAS TUKEY
+# ==============================
+
+emm_letras <- emmeans(
+  modelo_AR1,
+  ~ Subparcela | Ciclo*Parcela*Tiempo
+)
+
+letras <- multcomp::cld(
+  emm_letras,
+  adjust="tukey",
+  Letters=letters
+)
+
+tabla_letras <- as.data.frame(letras)
+
+tabla_letras$.group <- trimws(tabla_letras$.group)
+
+# ==============================
+# 8 UNIR LETRAS
+# ==============================
+
+tabla_emm_conjunto <- dplyr::left_join(
+  tabla_emm,
+  tabla_letras %>%
+    dplyr::select(Ciclo,Parcela,Subparcela,Tiempo,.group),
+  by=c("Ciclo","Parcela","Subparcela","Tiempo")
+)
+
+# ==============================
+# 9 POSICION DE LETRAS
+# ==============================
+
+tabla_emm_conjunto <- tabla_emm_conjunto %>%
+  mutate(
+    Tiempo_num = as.numeric(Tiempo),
+    
+    desplazamiento = case_when(
+      Subparcela=="BG" ~ -0.2,
+      Subparcela=="Sementel" ~ 0,
+      Subparcela=="Spectation" ~ 0.2
+    ),
+    
+    Tiempo_letra = Tiempo_num + desplazamiento
+  )
+
+# ==============================
+# 10 ORDENAR FACTORES
+# ==============================
+
+tabla_emm_conjunto <- tabla_emm_conjunto %>%
+  mutate(
+    Ciclo = factor(Ciclo,
+                   levels=c("1","2"),
+                   labels=c("Ciclo 1","Ciclo 2")),
+    
+    Tiempo = factor(Tiempo,
+                    levels=sort(unique(Tiempo)))
+  )
+
+# ==============================
+# 11 GRAFICO
+# ==============================
+
+ggplot(tabla_emm_conjunto,
+       aes(x=Tiempo,
+           y=emmean,
+           color=Subparcela,
+           shape=Subparcela,
+           group=Subparcela))+
+  
+  geom_line(linewidth=1.2)+
+  
+  geom_point(size=3)+
+  
+  geom_errorbar(
+    aes(ymin=lower.CL,ymax=upper.CL),
+    width=0.15,
+    linewidth=0.6
+  )+
+  
+  geom_text(
+    data=subset(tabla_emm_conjunto,!is.na(.group)),
+    aes(x=Tiempo_letra,
+        y=upper.CL+0.4,
+        label=.group,
+        color=Subparcela),
+    size=5,
+    fontface="bold",
+    show.legend=FALSE
+  )+
+  
+  facet_grid(Ciclo~Parcela)+
+  
+  scale_color_manual(values=c(
+    "BG"="red4",
+    "Sementel"="black",
+    "Spectation"="cyan4"
+  ))+
+  
+  scale_shape_manual(values=c(
+    "BG"=15,
+    "Sementel"=16,
+    "Spectation"=17
+  ))+
+  
+  theme_bw()+
+  
+  labs(
+    y="Número de hojas",
+    x="Semana de evaluación",
+    color="Híbrido",
+    shape="Híbrido"
+  )+
+  
+  theme(
+    axis.title=element_text(size=16),
+    axis.text=element_text(size=14),
+    legend.title=element_text(size=15),
+    legend.text=element_text(size=13),
+    strip.text=element_text(size=16,face="bold"),
+    legend.position="bottom"
+  )
